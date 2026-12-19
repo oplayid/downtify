@@ -4,6 +4,7 @@
 
 import { coverURL, fileURL, playlistCoverURL } from './paths'
 import { fileFormat } from './format'
+import { playlistNameKey, sanitizePlaylistName } from './playlistName'
 
 const collator = new Intl.Collator(undefined, {
   sensitivity: 'base',
@@ -21,7 +22,7 @@ const ACT_NAME_JOINER = String.raw`\s*(?:&|\+|,|/|\b(?:e|and|y)\b)\s*`
 
 /** Whether `act` is the name of an act made of exactly `names` (two or
  * more), joined the way an act's name joins its members, in any order.
- * Mirrors is_act_of in downtify/album_artist.py. */
+ * Mirrors is_act_of in downtify/tagging/album_artist.py. */
 export function isActOf(names, act) {
   if (names.length < 2) return false
   const members = String(act || '')
@@ -42,7 +43,7 @@ export function isActOf(names, act) {
 // name - "Earth, Wind & Fire" on its own album - and isn't split; so is a
 // split whose names make up the album artist ("Henrique; Juliano" on an
 // album by "Henrique, Juliano": an act YouTube Music credited as its
-// members). Mirrors split_artists in downtify/library_metadata.py.
+// members). Mirrors split_artists in downtify/library/metadata.py.
 function splitArtists(artist, albumArtist = '') {
   const text = String(artist || '').trim()
   if (!text) return []
@@ -63,7 +64,7 @@ function splitArtists(artist, albumArtist = '') {
 const VARIOUS_ARTISTS = new Set(['various artists', 'various'])
 
 /** Whether an album artist is the "Various Artists" of a compilation
- * (see downtify/album_artist.py). */
+ * (see downtify/tagging/album_artist.py). */
 export function isVariousArtists(name) {
   return VARIOUS_ARTISTS.has(
     String(name || '')
@@ -113,7 +114,7 @@ export function normalizeTrack(row) {
   // "Various Artists" only names a compilation with the flag Downtify
   // writes on one: older versions tagged any song with several artists
   // that way, and such a track stays with its first artist's album.
-  // Mirrors album_owner_of in downtify/library_catalog.py.
+  // Mirrors album_owner_of in downtify/library/catalog.py.
   const compilation = Boolean(raw.compilation)
   const tagged = String(raw.album_artist || '').trim()
   const albumArtist =
@@ -129,6 +130,7 @@ export function normalizeTrack(row) {
     trackNumber: Number(raw.track_number) || 0,
     year: String(raw.year || ''),
     releaseDate: String(raw.release_date || raw.year || ''),
+    genre: String(raw.genre || ''),
     duration: Number(raw.duration) || 0,
     explicit: Boolean(raw.explicit),
     // Admins only: why users can't see this track ('track', 'album' or
@@ -287,7 +289,7 @@ export function albumLinkFor(albums, song, { search = true } = {}) {
  * one ("Henrique; Juliano", as YouTube Music credits some duos), and a
  * page per member would be an artist that doesn't exist. Albums only
  * count for their album artist. "Various Artists" is never one of them.
- * Mirrors library_artist_index in downtify/library_catalog.py.
+ * Mirrors library_artist_index in downtify/library/catalog.py.
  */
 export function groupArtists(tracks, albums = groupAlbums(tracks)) {
   const map = new Map()
@@ -376,17 +378,43 @@ export function trackRowKey(track) {
  * Downloaded playlists (`GET /playlists`, one per M3U) joined with the
  * library tracks they reference and, when known, their Spotify
  * download tracking (`GET /api/playlists/batches`).
+ *
+ * A batch keeps the playlist's Spotify name while its M3U is named
+ * after the sanitized one, so the two are matched by `playlistNameKey`
+ * (an exact sanitized name first). A playlist's length is only known
+ * once every library track is loaded (`tracksComplete`), its own songs
+ * were (`loadedPlaylists`, names) or all of its files resolved; it is 0
+ * (not shown) before.
  */
-export function buildPlaylists(playlists, tracksByFile, batches = []) {
-  const batchByName = new Map(
-    batches.map((batch) => [String(batch.playlist_name || ''), batch])
+export function buildPlaylists(
+  playlists,
+  tracksByFile,
+  batches = [],
+  { tracksComplete = false, loadedPlaylists = new Set() } = {}
+) {
+  const batchByName = new Map()
+  const batchByKey = new Map()
+  for (const batch of batches) {
+    const name = sanitizePlaylistName(batch.playlist_name)
+    batchByName.set(name, batch)
+    batchByKey.set(name.toLowerCase(), batch)
+  }
+  const batchFor = (name) =>
+    batchByName.get(sanitizePlaylistName(name)) ||
+    batchByKey.get(playlistNameKey(name)) ||
+    null
+  const keys = new Set(
+    playlists.map((playlist) => playlistNameKey(playlist.name))
   )
-  const names = new Set(playlists.map((playlist) => playlist.name))
   const fromM3u = playlists.map((playlist) => {
     const files = playlist.files || []
     const tracks = withRepeats(
       files.map((file) => tracksByFile.get(file)).filter(Boolean)
     )
+    const lengthKnown =
+      tracksComplete ||
+      loadedPlaylists.has(playlist.name) ||
+      tracks.length === files.length
     // Mosaic from the M3U paths so the sidebar does not wait for
     // GET /tracks rows. `/cover?file=` reads tags on its own.
     const covers = [...new Set(files.map((file) => coverURL(file)))].slice(0, 4)
@@ -402,6 +430,7 @@ export function buildPlaylists(playlists, tracksByFile, batches = []) {
       explicitCover: Boolean(playlist.explicit_cover),
       fileCount: playlist.count != null ? Number(playlist.count) : files.length,
       tracks,
+      files,
       // A manual playlist uses a live mosaic unless a source image was
       // explicitly imported with it.
       cover:
@@ -409,12 +438,16 @@ export function buildPlaylists(playlists, tracksByFile, batches = []) {
           ? ''
           : playlistCoverURL(playlist.cover),
       covers,
-      duration: tracks.reduce((sum, track) => sum + track.duration, 0),
+      // A sum over the tracks loaded so far would show a 6-hour
+      // playlist as "4 min" until the rest arrive.
+      duration: lengthKnown
+        ? tracks.reduce((sum, track) => sum + track.duration, 0)
+        : 0,
       // M3U mtime from GET /playlists — not the resolved tracks, or the
       // sidebar would reshuffle every time a playlist's songs load.
       added: Number(playlist.added) || 0,
-      batch: batchByName.get(playlist.name) || null,
-      // Sharing (see downtify/playlist_shares.py). Without these fields a
+      batch: batchFor(playlist.name),
+      // Sharing (see downtify/playlists/shares.py). Without these fields a
       // playlist is the user's own and private.
       mine: playlist.mine !== false,
       // Its songs can be added and removed: a Library playlist of the
@@ -440,7 +473,7 @@ export function buildPlaylists(playlists, tracksByFile, batches = []) {
   // A tracked Spotify playlist whose M3U isn't written (M3U export off,
   // or nothing downloaded yet) still belongs in the list.
   const tracked = batches
-    .filter((batch) => !names.has(String(batch.playlist_name || '')))
+    .filter((batch) => !keys.has(playlistNameKey(batch.playlist_name)))
     .map((batch) => ({
       key: String(batch.playlist_name || '').toLowerCase(),
       name: String(batch.playlist_name || ''),
@@ -622,6 +655,18 @@ export function songKey(artist, title) {
 }
 
 /**
+ * `songKey` plus the album: the key of a song *on one album*, so an album
+ * page can tell a song the library has on that album from one it only
+ * has on another (a greatest hits, a single) - issue #546.
+ */
+export function songAlbumKey(artist, title, album) {
+  const albumKey = fold(album)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+  return `${songKey(artist, title)}|${albumKey}`
+}
+
+/**
  * `songKey` -> library track, for finding the file behind a song that is
  * already downloaded (search and link results are songs, not files). The
  * first track wins when two share a key.
@@ -650,4 +695,22 @@ export function localCatalogRoute(item, kind = item?.kind) {
       title: item.album_name || item.name || '',
     },
   }
+}
+
+export function playlistDestinations(playlists, tracks) {
+  const files = new Set(
+    tracks.map((track) => (typeof track === 'string' ? track : track.file))
+  )
+  return playlists.filter((playlist) => {
+    let present = 0
+    const seen = new Set()
+    for (const file of playlist.files || []) {
+      if (files.has(file) && !seen.has(file)) {
+        seen.add(file)
+        present++
+        if (present === files.size) return false
+      }
+    }
+    return files.size > 0
+  })
 }

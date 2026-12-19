@@ -22,7 +22,9 @@ Both are off by default and configured in **Settings**.
 | **SoundCloud** | Off by default. Searches SoundCloud, and downloads the exact track of a pasted SoundCloud link — see [SoundCloud](soundcloud.md). |
 | **slskd** | Searches Soulseek through slskd and downloads the best matching file. |
 
-Enabling slskd puts it first in the list. If slskd ends up being the only source, YouTube Music and YouTube are still tried after it, so a track slskd can't find still downloads. The download queue shows which source served each track.
+What each needs: **slskd** your own slskd server on the free Soulseek network (no subscription; quality is whatever people share, often FLAC or MP3 320). **Deemix** your own Deemix server and your own Deezer account: a free account only gets MP3 128 kbps, MP3 320 and FLAC need a paid Deezer plan. **YouTube Music**, **YouTube** and **SoundCloud** need nothing set up and stream lossy audio, about 128–160 kbps. Whatever the source, the embedded cover is the one Downtify fetches for the song, at the cover size from the download settings.
+
+Enabling slskd puts it first in the list. To download from Soulseek only, switch YouTube Music and YouTube off and leave slskd on: the list is saved exactly as you set it, so a track slskd can't find fails (the queue says why) instead of coming from YouTube. The page warns about this while only your own servers (slskd, Deemix) are on; switch YouTube Music back on to have it as a fallback again. The download queue shows which source served each track.
 
 Songs downloaded from the search bar use the result's title, artist and duration to try each source in this same order. The selected YouTube Music video is not pinned, so slskd can supply a different version or a lossless file before YouTube is used as a fallback.
 
@@ -57,15 +59,9 @@ Editing any field clears the last result, since it no longer describes what is i
 
 ### How a track is matched
 
-Downtify searches slskd with the track's title and artist and ranks the results by how well the file name and duration match the track. By default, match score comes first; the configured format order only breaks ties. The default order is MP3, then FLAC, and results reporting a bitrate below 256 kbps are skipped. It tries up to five candidates total, one after another. When a transfer finishes, Downtify checks the file's tags and duration against the track before keeping it.
+Downtify searches slskd with the track's title and artist and ranks the results by how well the file name and duration match the track. Which of the matching files it may pick, and in what order, is set by the [quality ladder](#the-quality-ladder). It tries up to **Candidate attempts** files (5 by default) in each step, one after another. When a transfer finishes, Downtify checks the file's tags and duration against the track before keeping it. A file whose name or folder names another version of the song — a mix, edit, dub, VIP, mashup, demo, session or acoustic version such as `(Josh Harris Mix)` or `(Radio Edit)` — is skipped unless the track's own title, album or artist has that word; `(Original Mix)`, `(Album Version)`, remasters and edition folders such as `Hot Fuss (Deluxe Version)` are kept.
 
-In **Settings → Audio source → slskd**, set **Format priority** to a comma-separated list such as `flac, mp3`. Turn on **Strict format priority** to try each format as a separate tier in that order; matches are still ranked by score within a tier. **Candidate attempts** then applies per format, so `5` tries up to five FLAC files before moving on to up to five MP3 files. In strict mode, **Minimum lossy bitrate** rejects lossy files below the threshold and files that don't report a bitrate; FLAC is exempt.
-
-By default, formats not in the list remain eligible as a final catch-all tier. Turn on **Only allow listed formats** to reject those results instead. This whitelist also works with strict priority disabled, where the normal score-first selection remains unchanged. If all acceptable slskd candidates fail or are exhausted, Downtify continues to the next configured audio source.
-
-For example, `flac, mp3` with strict priority and the whitelist enabled, a minimum lossy bitrate of `320`, and five candidate attempts per format tries FLAC first, then MP3 at 320 kbps or higher. If neither tier succeeds, the next configured provider is tried.
-
-If nothing acceptable turns up, the transfer doesn't finish within **Total timeout**, or it sits queued on the remote peer without progress for longer than **Queued timeout**, Downtify moves on to the next audio source.
+If nothing acceptable turns up, the transfer doesn't finish within its step's time limit, or it sits queued on the remote peer without progress for longer than **Queued timeout**, Downtify moves on to the next audio source.
 
 **Polling and resource use.**
 
@@ -79,6 +75,70 @@ Downtify polls every 5 seconds while the requested transfer exists, and every 60
 Predictable file locations are probed every tick; throttling affects only recursive fallback searches, including renamed files. The final fallback scan, tag matching, rejected/failed transfer handling and provider fallback remain in place. Backoff does not multiply the existing attempt/time budget. Invalid environment values use the defaults and out-of-range values are bounded.
 
 `httpx` and `httpcore` request logs are restricted to WARNING. `uvicorn.access` is WARNING too, except with `--log-level DEBUG`. Downtify's own progress and failure logs remain available. Counting request log lines is not a reliable measure of HTTP traffic once INFO logs are suppressed: use the slskd-side access log or a counting test client when comparing request rates.
+
+### The quality ladder
+
+**Settings → Downloads & files → slskd quality** decides which Soulseek files slskd may pick. Files are sorted into bands by how they sound. Every number means "sounds like MP3 at this bitrate", and other formats are converted with a built-in table, so you edit everything in MP3 terms. The group is always shown and applies once slskd is switched on.
+
+| Band | Sounds like MP3 | Examples |
+|------|-----------------|----------|
+| **Lossless** | — | FLAC, WAV, AIFF, APE, WavPack and ALAC (an `.m4a` above 500 kbps) |
+| **High** | 300 kbps and up | MP3 320, AAC 320 |
+| **Mid** | 240–299 kbps | MP3 256, AAC 256, MP3 V0 (it averages about 245) |
+| **Low** | 180–239 kbps | MP3 192–224, AAC 192 |
+| **Poor** | 96–179 kbps | MP3 96–160 |
+| **Trash** | below 96 kbps | Anything lower |
+| **Unknown** | no bitrate reported | Files whose peer shares no bitrate |
+
+A variable-bitrate (VBR) file passes a band's lowest bitrate at 85 % of it, which is why MP3 V0 counts as Mid. MP3, M4A/AAC and OGG Vorbis count 1:1; Opus counts 1.6 times (Opus 160 sounds like MP3 256). Press **Edit per format** to see and change the lowest bitrate of every band in each format's own kbps; a blank cell follows the band list.
+
+The list runs from the best band to the worst:
+
+- Tick a band to accept it. An unticked band is never used. **Lossless**, **Trash** and **Unknown** are off by default.
+- Two lines split the list, and you can move each of them with the arrows. Above **Search harder before going below this line** is the **Normal search**: the highest ticked band is the aim and the lowest one above the line is the minimum.
+- Between the two lines is the **Last resort**. It is tried only after the normal search found nothing and, if **Search harder** is on, after searching harder: the search runs again with more wordings, and each of those searches runs longer and accepts more answers.
+- At **YouTube (next source)** the song goes to the next source in the [source order](#audio-sources-and-fallback-order). The bands below this line are the **Backup**: they run only when the later sources can't find the song either. A YouTube download that breaks after a match does not come back to slskd.
+- If slskd is the only source, the Backup bands simply follow the Last resort.
+
+The **Formats** list holds MP3, M4A, OGG, Opus and the lossless formats. Tick the ones you accept and set their order with the arrows (at least one stays ticked): inside each band, formats are tried in that order. By default the band comes first, so every format of the best band is tried before the next band. **Starting point** fills in the whole ladder: **Lossy (recommended)** or **Lossless first** (Lossless ticked, FLAC first); it reads **Custom** once you change anything. **Try the highest bitrate first** picks the higher bitrate within a band and format, instead of the closest file name.
+
+The default ladder is: High and Mid, then the **Search harder** line, then Low, then the **YouTube** line, then Poor, with the formats MP3, M4A, OGG and Opus in that order. A song is looked for at High and Mid. Failing that, slskd searches harder and accepts Low. Then the song goes to YouTube, and Poor is used only if YouTube can't find it either.
+
+Each step has its own time limit, so a slow normal search can't use up the time for the later steps:
+
+| Step | Time limit |
+|------|------------|
+| **Normal search** | 10 minutes by default, starting when the song gets a download slot |
+| **Search harder + last resort** | 5 minutes by default |
+| **Backup bands** | 3 minutes by default; uses the results already found, with no new search |
+
+**Queued timeout** and **Candidate attempts** are in the same group. A peer that already kept the song queued in an earlier step is skipped in the later ones.
+
+::: info Where YouTube sits on the bands
+The bands list marks **YouTube's best ≈ here**, between Mid and Low.
+
+- **What YouTube downloads:** Opus at about 130–160 kbps, which sounds roughly between Mid and Low.
+- **After converting to "MP3 320":** it still sounds Mid or Low, or slightly worse, and takes more space.
+- **So:** a Soulseek file at Low or below sounds no better than YouTube's. The reason to accept one is that it is far more likely to be the right song. Put the YouTube line where that trade stops being worth it for you.
+:::
+
+::: warning Formats to avoid applies on top
+[Formats to avoid](download-settings.md#formats-to-avoid) in **Settings → Downloads & files** applies to every download, slskd included, on top of the format list. A format ticked in the ladder but listed there is never picked, and its row shows **Avoided in Formats to avoid — slskd will skip it**. If every ticked format is avoided, slskd can never pick a file. Check there first when a song that should be on Soulseek isn't found. Sonos speakers can't play Opus files at all; if you use them, avoid Opus there. A `.ogg` file that turns out to hold Opus is dropped too when Opus is avoided.
+:::
+
+When slskd found the song but only in bands you didn't tick, the [Why slskd wasn't used](download-queue.md#why-slskd-wasnt-used) panel says which band it saw (for example **found only Poor**), so you know which tick to change.
+
+**Upgrading.** Your old settings (format priority, minimum bitrates, strict format priority, **Only allow listed formats** and the rule for files with no bitrate) are converted when you update, so slskd accepts the same files as before. A maximum bitrate you had set decides whether **Lossless** stays off. What changes is the order of trying: the best quality band comes first. If you had **Strict format priority** on, every band of the first format is still tried before the next format (the list shows a note) until you pick a **Starting point**. A new install starts with the default ladder.
+
+### When slskd is off the Soulseek network
+
+slskd's own web page can be up while slskd is cut off from the Soulseek network: the Soulseek server is down, or slskd was disconnected and can't log back in. slskd then refuses every search, and each song would be fetched from the next source (YouTube Music, YouTube…) instead — for a long queue or a batch of new [artist watches](playlist-monitor.md), thousands of songs.
+
+Before searching, Downtify asks slskd whether it is logged in to Soulseek. If it isn't, the song goes straight to the next source, and the [Why slskd wasn't used](download-queue.md#why-slskd-wasnt-used) panel counts it as **slskd was off the Soulseek network**.
+
+**Pause downloads when slskd is down** (Settings → Audio sources → slskd, `25` by default) stops that run. After that many songs in a row that slskd could not search for (off the network, unreachable, or refusing searches), Downtify [pauses the download queue](download-queue.md#pausing-and-resuming) and tells the [notification](notifications.md) channels. Songs slskd searched for but didn't find don't count, and any song slskd searches for starts the count over.
+
+While the queue is paused this way, Downtify asks slskd every minute and resumes the queue once slskd is logged in again, with a second message. Pressing **Resume downloads** (or **Pause downloads**) yourself takes over: Downtify stops waiting for slskd. After a restart the queue stays paused until you resume it. `0` turns this off.
 
 ### Leave files in place
 
@@ -110,6 +170,7 @@ Press **Test connection** under the fields to check them before you save — it 
 | **This account can't start library scans.** | Navidrome only lets admins start a scan, and it doesn't say so when Downtify tries — new songs simply show up late. Fill in an admin username and password |
 | **The admin account isn't an admin.** | The admin login you entered works but belongs to a normal user |
 | **Navidrome rejected the admin username or password.** | The scan account's login is wrong; the main login is reported separately |
+| **Navidrome hides where its files are.** | Navidrome answers with a made-up path (album artist / album / track - title) unless *Report Real Path* is on for Downtify's player, so songs can only be matched by title and some quietly stay out of playlists. In Navidrome open **Players**, edit the one named after Downtify's client name (`Downtify` by default) and turn on **Report Real Path**. The check looks at the first songs of the library, so an empty library skips it |
 | **Navidrome rejected the username or password.** | The server answered, but not to this login |
 | **Can't reach … / didn't answer in time.** | Wrong address or port, the server is down, or it isn't reachable from the Downtify container |
 | **Doesn't look like Navidrome.** | Something answered, but not the Subsonic API — often a wrong port, or a base URL that is missing from the address |
@@ -133,9 +194,19 @@ With **Create playlists in Navidrome** on, Downtify creates (or updates) a Navid
 
 Tracks are matched to Navidrome songs by path first, then by tags. **Make Navidrome playlists public** controls the playlist's visibility in Navidrome.
 
+Navidrome also imports every M3U file in its music folder as a playlist of its own (with the cover beside it), so with both on, each playlist appears twice. Turn on **Let Navidrome import the M3U playlists** to keep only Navidrome's import: Downtify then has Navidrome rescan instead of creating a playlist, and removes the copy it created earlier. **Maintenance → Doctor** finds and removes the existing duplicates.
+
+**Use Navidrome plays in Discover** lets the plays and starred songs of this Navidrome account shape admins' Discover suggestions (see *What counts as a listen* on the Discover page).
+
+A library scan can make playback stutter or stop on some setups. **Wait for scans until nobody is listening** (off by default) holds the scan Downtify starts after downloads while any Navidrome app is playing (Navidrome's *now playing* list, for every user). It checks every minute and starts one scan once nothing is playing; scans asked for meanwhile become that one scan. The download and playlist sync don't wait for it, so new songs show up in Navidrome once playback stops. A Navidrome that can't be asked counts as nobody listening, so scans are never held by an error. Scans you start yourself in **Maintenance → Doctor** aren't held.
+
 ::: warning Files whose tags don't match the playlist are deleted
 When a playlist is refreshed (after deletes, **Fix library paths**, or **Download missing** on an already complete playlist), a library file registered for a Spotify track is **deleted from disk** if its embedded title/artist clearly don't match that track — Downtify treats it as a wrong download. Keep this in mind if you edit tags by hand.
 :::
+
+### When a song is missing from a Navidrome playlist
+
+Admins can open **Song details** from a song's menu in the Library. It shows what Downtify saved about the file: where it is on the server, its tags, its Spotify track, which source downloaded it, how many watches hold it and the Navidrome song id saved for it. **Check in Navidrome now** makes the same searches playlist sync makes and lists the songs Navidrome offered, with the checks each passed (path, title, artist, length) and how the match was made, or why none was. If Navidrome found nothing, it may not have scanned the folder yet; if every song fails the path check, see *Navidrome hides where its files are* above.
 
 ### Playlist cover art
 

@@ -1,4 +1,4 @@
-"""Seeding an artist's profile (downtify/artist_profile.py): what is saved and
+"""Seeding an artist's profile (downtify/discovery/artist_profile.py): what is saved and
 what is not when a service fails, and how the download pipeline queues the
 work - offline: every service is faked."""
 
@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from downtify import artist_profile as ap
+from downtify.discovery import artist_profile as ap
 
 APPLE_FULL = {
     'bio_html': '<p>Apple bio</p>',
@@ -211,7 +211,7 @@ def test_the_photo_and_banner_come_after_the_saved_text(monkeypatch, tmp_path):
     _Services(monkeypatch)
     seen: list[tuple[str, bool]] = []
 
-    def record(download_dir, name, kind, spotify_id):
+    def record(download_dir, name, kind, spotify_id, platform_ids):
         seen.append((kind, ap._profile_path_for(download_dir, name).is_file()))
 
     monkeypatch.setattr(ap, '_seed_image_from_streams', record)

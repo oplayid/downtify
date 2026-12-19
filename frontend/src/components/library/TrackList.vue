@@ -88,6 +88,9 @@
         :style="
           virtual ? { transform: `translateY(${row.start}px)` } : undefined
         "
+        :draggable="drag.enabled.value && row.track.file ? 'true' : undefined"
+        @dragstart="onDragStart($event, row)"
+        @dragend="drag.end"
         @click="onRowClick($event, row)"
         @dblclick="playRow(row)"
         @contextmenu="openMenu($event, row)"
@@ -229,6 +232,12 @@
         </span>
       </div>
     </div>
+    <MetadataEditor
+      v-if="editingTrack"
+      :open="true"
+      :tracks="[editingTrack]"
+      @close="editingTrack = null"
+    />
   </div>
 </template>
 
@@ -240,6 +249,7 @@ import CoverArt from '../ui/CoverArt.vue'
 import EqBars from '../ui/EqBars.vue'
 import ExplicitBadge from '../ui/ExplicitBadge.vue'
 import UiMenu from '../ui/UiMenu.vue'
+import MetadataEditor from './MetadataEditor.vue'
 import LikeButton from '../player/LikeButton.vue'
 import TrackArtistLinks from './TrackArtistLinks.vue'
 import { useAuth } from '/src/model/auth'
@@ -247,8 +257,10 @@ import { useLibrary } from '/src/model/library'
 import { usePlayer } from '/src/model/player'
 import { useTrackActions } from '/src/model/trackActions'
 import { usePlaylistActions } from '/src/model/playlistActions'
+import { useTrackDragSource } from '/src/model/trackDrag'
 import { formatDuration, timeAgo } from '/src/lib/format'
 import { isGuestOn, trackRowKey } from '/src/lib/library'
+import { draggedTracks } from '/src/lib/trackDrag'
 import { useI18n } from '/src/i18n'
 
 const props = defineProps({
@@ -272,11 +284,13 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:selected', 'update:sort'])
 
+const editingTrack = ref(null)
 const auth = useAuth()
 const library = useLibrary()
 const player = usePlayer()
 const actions = useTrackActions()
 const playlistActions = usePlaylistActions()
+const drag = useTrackDragSource()
 const { t, locale } = useI18n()
 const root = ref(null)
 const menus = {}
@@ -408,6 +422,12 @@ function openMenu(event, row) {
   menus[trackRowKey(row.track)]?.openAt(event)
 }
 
+// A row dragged onto a playlist takes the selection along when it is
+// part of it (model/trackDrag.js).
+function onDragStart(event, row) {
+  drag.start(event, draggedTracks(row.track, props.tracks, props.selected))
+}
+
 function menuItems(row) {
   const items = actions.menuFor(row.track, {
     list: props.tracks,
@@ -415,18 +435,31 @@ function menuItems(row) {
     context: props.context,
     hide: props.hideMenu,
   })
+  if (row.track.file)
+    items.unshift({
+      label: 'Edit metadata',
+      action: () => {
+        editingTrack.value = row.track
+      },
+    })
   const addItems = playlistActions.addMenuItems([row.track])
   if (addItems.length) {
     const queueAt = items.findIndex((item) => item.icon === 'queue')
     const at = queueAt >= 0 ? queueAt + 1 : 3
     items.splice(at, 0, { divider: true }, ...addItems)
   }
+  if (props.context?.manual || props.context?.imported) {
+    // Playlist editing is scoped to this collection. File deletion remains
+    // available from the library.
+    const fileDelete = items.find((item) => item.icon === 'trash')
+    if (fileDelete) fileDelete.hidden = true
+  }
   if (props.context?.manual && props.context?.playlistName) {
     const playlist = playlistActions
       .manuals()
       .find((item) => item.name === props.context.playlistName)
     if (playlist) {
-      const trashAt = items.findIndex((item) => item.danger)
+      const trashAt = items.findIndex((item) => item.icon === 'trash')
       items.splice(trashAt >= 0 ? trashAt : items.length, 0, {
         label: t('playlists.removeTrack'),
         icon: 'x',

@@ -17,13 +17,15 @@ import httpx
 import pytest
 from loguru import logger
 
-from downtify import api, integration_check, navidrome, proxy_config
-from downtify.api import (
-    _effective_navidrome_settings,
-    _effective_slskd_settings,
-)
-from downtify.integration_check import check_navidrome, check_slskd
-from downtify.slskd_provider import SlskdClient
+from downtify.core import proxy as proxy_config
+from downtify.integrations import check as integration_check
+from downtify.integrations import navidrome
+from downtify.integrations.check import check_navidrome, check_slskd
+from downtify.integrations.navidrome import _effective_navidrome_settings
+from downtify.services import state as app_state
+from downtify.services.settings import effective_slskd_settings
+from downtify.sources.slskd import SlskdClient
+from downtify.web.routes import settings as settings_routes
 
 # ── helpers ────────────────────────────────────────────────────────────
 
@@ -132,17 +134,17 @@ def test_proxy_diagnostic_sanitizes_transport_failures(monkeypatch):
 def test_proxy_test_route_delegates_to_the_diagnostic(monkeypatch):
     expected = {'ok': True, 'configured': True, 'tor_exit': True}
     monkeypatch.setattr(
-        api.integration_check, 'check_outbound_proxy', lambda: expected
+        integration_check, 'check_outbound_proxy', lambda: expected
     )
 
-    assert asyncio.run(api.test_proxy_endpoint()) == expected
+    assert asyncio.run(settings_routes.test_proxy_endpoint()) == expected
 
 
 # ── slskd ──────────────────────────────────────────────────────────────
 
 
 def _slskd_cfg(tmp_path, **over: Any) -> dict[str, Any]:
-    cfg = _effective_slskd_settings({
+    cfg = effective_slskd_settings({
         'slskd': {
             'base_url': 'http://slskd:5030/',
             'api_key': 'KEY',
@@ -438,6 +440,7 @@ def _navidrome_server(
     ping: Any = None,
     users: dict[str, Any] | None = None,
     seen: list | None = None,
+    songs: list[dict[str, Any]] | None = None,
 ) -> Callable[..., httpx.Response]:
     """A fake Navidrome: ``ping`` for everyone, ``getUser`` per account.
 
@@ -465,6 +468,8 @@ def _navidrome_server(
             if user not in users:
                 return _subsonic(_failed(40, 'Wrong username or password'))
             return _subsonic(users[user])
+        if endpoint == 'search3':
+            return _subsonic(_ok_body(searchResult3={'song': songs or []}))
         return _response(404)
 
     return fake
@@ -612,7 +617,7 @@ def test_scan_rights_are_not_looked_at_when_scanning_is_off(monkeypatch):
     result = check_navidrome(_navidrome_cfg(scan_after_download=False))
 
     assert 'scan' not in _by_id(result)
-    assert [endpoint for endpoint, _ in seen] == ['ping']
+    assert 'getUser' not in [endpoint for endpoint, _ in seen]
 
 
 def test_a_server_without_getuser_is_skipped_not_blamed(monkeypatch):
@@ -760,13 +765,13 @@ def test_the_slskd_endpoint_tests_the_form_not_the_saved_settings(
 ):
     seen = _spy(monkeypatch, 'check_slskd')
     monkeypatch.setattr(
-        api.state,
+        app_state.state,
         'settings',
         {'slskd': {'base_url': 'http://saved:1', 'api_key': 'SAVED'}},
     )
 
     result = asyncio.run(
-        api.test_slskd_endpoint(
+        settings_routes.test_slskd_endpoint(
             _Body({'base_url': 'http://typed:2/', 'api_key': 'TYPED'})
         )
     )
@@ -781,7 +786,7 @@ def test_the_slskd_endpoint_tests_the_form_not_the_saved_settings(
 def test_an_empty_body_tests_what_is_saved(monkeypatch):
     seen = _spy(monkeypatch, 'check_slskd')
     monkeypatch.setattr(
-        api.state,
+        app_state.state,
         'settings',
         {'slskd': {'base_url': 'http://saved:1', 'api_key': 'SAVED'}},
     )
@@ -791,7 +796,7 @@ def test_an_empty_body_tests_what_is_saved(monkeypatch):
         _Body(broken=True),
         _Body(['not', 'an', 'object']),
     ):
-        asyncio.run(api.test_slskd_endpoint(body))
+        asyncio.run(settings_routes.test_slskd_endpoint(body))
 
     assert [cfg['base_url'] for cfg in seen] == ['http://saved:1'] * 3
 
@@ -801,13 +806,13 @@ def test_a_cleared_field_in_the_form_is_not_refilled_from_the_saved_one(
 ):
     seen = _spy(monkeypatch, 'check_slskd')
     monkeypatch.setattr(
-        api.state,
+        app_state.state,
         'settings',
         {'slskd': {'base_url': 'http://saved:1', 'api_key': 'SAVED'}},
     )
 
     asyncio.run(
-        api.test_slskd_endpoint(
+        settings_routes.test_slskd_endpoint(
             _Body({'base_url': 'http://typed:2', 'api_key': ''})
         )
     )
@@ -819,11 +824,11 @@ def test_a_cleared_field_in_the_form_is_not_refilled_from_the_saved_one(
 def test_the_navidrome_endpoint_tests_the_form_and_normalises_it(monkeypatch):
     seen = _spy(monkeypatch, 'check_navidrome')
     monkeypatch.setattr(
-        api.state, 'settings', {'navidrome': {'url': 'http://saved:1'}}
+        app_state.state, 'settings', {'navidrome': {'url': 'http://saved:1'}}
     )
 
     asyncio.run(
-        api.test_navidrome_endpoint(
+        settings_routes.test_navidrome_endpoint(
             _Body({
                 'url': 'http://typed:2/',
                 'username': ' me ',
@@ -831,7 +836,7 @@ def test_the_navidrome_endpoint_tests_the_form_and_normalises_it(monkeypatch):
             })
         )
     )
-    asyncio.run(api.test_navidrome_endpoint(_Body({})))
+    asyncio.run(settings_routes.test_navidrome_endpoint(_Body({})))
 
     assert (seen[0]['url'], seen[0]['username']) == ('http://typed:2', 'me')
     assert seen[1]['url'] == 'http://saved:1'
@@ -842,10 +847,10 @@ def test_a_failed_test_is_an_answer_not_an_error(monkeypatch, tmp_path):
         raise httpx.ConnectError('refused')
 
     monkeypatch.setattr(integration_check, '_get', refused)
-    monkeypatch.setattr(api.state, 'settings', {})
+    monkeypatch.setattr(app_state.state, 'settings', {})
 
     result = asyncio.run(
-        api.test_slskd_endpoint(
+        settings_routes.test_slskd_endpoint(
             _Body({'base_url': 'http://nowhere:1', 'api_key': 'K'})
         )
     )
@@ -853,3 +858,85 @@ def test_a_failed_test_is_an_answer_not_an_error(monkeypatch, tmp_path):
     # A plain dict is returned, so the client gets a 200 to read.
     assert result['ok'] is False
     assert result['checks'][0]['code'] == 'unreachable'
+
+
+def _song(path: str, **extra: Any) -> dict[str, Any]:
+    return {
+        'id': 's1',
+        'title': 'Mad Sounds',
+        'album': 'AM',
+        'track': 5,
+        'suffix': 'mp3',
+        'path': path,
+        **extra,
+    }
+
+
+def _paths_check(monkeypatch, songs: list[dict[str, Any]]) -> Any:
+    monkeypatch.setattr(
+        navidrome.httpx,
+        'get',
+        _navidrome_server(
+            users={'listener': _admin('listener', True)}, songs=songs
+        ),
+    )
+    return _by_id(check_navidrome(_navidrome_cfg())).get('paths')
+
+
+def test_made_up_paths_are_a_warning_naming_the_player(monkeypatch):
+    # Navidrome's fakePath: <album artist>/<album>/<track> - <title>.<ext>
+    check = _paths_check(
+        monkeypatch, [_song('Arctic Monkeys/AM/05 - Mad Sounds.mp3')]
+    )
+
+    assert (check['status'], check['code'], check['detail']) == (
+        'warn',
+        'generated',
+        'Downtify',
+    )
+
+
+def test_real_paths_are_fine(monkeypatch):
+    check = _paths_check(
+        monkeypatch,
+        [_song('/music/Arctic Monkeys - Mad Sounds.mp3')],
+    )
+
+    assert (check['status'], check['code']) == ('ok', 'real')
+
+
+def test_a_windows_navidrome_path_counts_as_real(monkeypatch):
+    check = _paths_check(
+        monkeypatch, [_song(r'D:\Music\Arctic Monkeys - Mad Sounds.mp3')]
+    )
+
+    assert check['code'] == 'real'
+
+
+def test_a_made_up_path_with_no_album_artist_is_still_made_up(monkeypatch):
+    check = _paths_check(
+        monkeypatch, [_song('/AM/01-05 - Mad Sounds.mp3', discNumber=1)]
+    )
+
+    assert check['code'] == 'generated'
+
+
+def test_an_empty_library_says_nothing_about_paths(monkeypatch):
+    assert _paths_check(monkeypatch, []) is None
+
+
+def test_the_path_check_asks_as_the_downtify_player(monkeypatch):
+    # Report Real Path is set per player, which Navidrome keys by the
+    # client name, so the check must use the same one as playlist sync.
+    seen_clients: list[str] = []
+    server = _navidrome_server(users={'listener': _admin('listener', True)})
+
+    def fake(url: str, **kwargs: Any) -> httpx.Response:
+        seen_clients.append(parse_qs(urlparse(url).query).get('c', [''])[0])
+        return server(url, **kwargs)
+
+    monkeypatch.setattr(navidrome.httpx, 'get', fake)
+
+    check_navidrome(_navidrome_cfg(client_name='Downtify-test'))
+
+    assert set(seen_clients) == {'Downtify-test'}

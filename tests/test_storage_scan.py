@@ -1,4 +1,4 @@
-"""``downtify/storage_scan.py``: what Downtify's folders hold besides
+"""``downtify/library/storage_scan.py``: what Downtify's folders hold besides
 library songs - leftover temporary files and orphaned sidecars,
 found by walking real (temporary) folders. Nothing is deleted."""
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from downtify.storage_scan import (
+from downtify.library.storage_scan import (
     LEFTOVER_MIN_AGE,
     Folder,
     is_temporary,
@@ -126,6 +126,25 @@ def test_podcasts_and_saved_artist_art_are_kinds_of_their_own(tmp_path):
         'metadata': {'files': 1, 'bytes': 60},
         'other': {'files': 1, 'bytes': 1},
     }
+
+
+def test_music_videos_are_a_kind_and_a_linked_one_takes_room_once(tmp_path):
+    downloads = tmp_path / 'downloads'
+    _file(downloads / 'Album' / 'Song.mp3', 100)
+    video = _file(downloads / 'Album' / 'Song-video.mp4', 400)
+    _file(downloads / 'Single' / 'Song.mp3', 100)
+    # The single's song shares the album's video file (a hard link).
+    os.link(video, downloads / 'Single' / 'Song-video.mp4')
+    _file(downloads / 'Live' / 'Song-video.webm', 300)
+
+    folder = scan_folders([Folder('downloads', downloads)])['folders'][0]
+
+    assert folder['kinds'] == {
+        'audio': {'files': 2, 'bytes': 200},
+        'music_videos': {'files': 2, 'bytes': 700},
+    }
+    assert folder['files'] == 4
+    assert folder['bytes'] == 900
 
 
 def test_a_folder_inside_downloads_is_walked_once(tmp_path):

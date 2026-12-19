@@ -59,6 +59,9 @@
                 : t('album.markCompilation')
             }}
           </UiButton>
+          <UiButton variant="ghost" @click="editingMetadata = true"
+            >Edit metadata</UiButton
+          >
           <!-- Download as ZIP lives in the ⋯ menu below. -->
           <UiMenu :items="menu" :label="t('common.more')" size="lg" />
         </template>
@@ -110,6 +113,17 @@
         </div>
       </section>
     </DetailState>
+    <MetadataEditor
+      v-if="editingMetadata && album"
+      :open="true"
+      :tracks="album.tracks"
+      @close="editingMetadata = false"
+    />
+    <CompleteAlbumDialog
+      :open="completing && !!album"
+      :album="album"
+      @close="completing = false"
+    />
   </div>
 </template>
 
@@ -117,6 +131,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import UiButton from '/src/components/ui/UiButton.vue'
+import MetadataEditor from '/src/components/library/MetadataEditor.vue'
+import CompleteAlbumDialog from '/src/components/library/CompleteAlbumDialog.vue'
 import UiIconButton from '/src/components/ui/UiIconButton.vue'
 import UiMenu from '/src/components/ui/UiMenu.vue'
 import CollectionHero from '/src/components/library/CollectionHero.vue'
@@ -133,12 +149,16 @@ import { useTrackActions } from '/src/model/trackActions'
 import { useUi } from '/src/model/ui'
 import { useVisibility } from '/src/model/visibility'
 import { useBuyLinks } from '/src/model/buyLinks'
+import { libraryOnly } from '/src/model/musicPolicy'
 import { albumKey, isVariousArtists } from '/src/lib/library'
 import { formatBytes, splitLength } from '/src/lib/format'
 import { useTrashCapability } from '/src/lib/trash'
 import { useI18n } from '/src/i18n'
 
 const { t } = useI18n()
+const editingMetadata = ref(false)
+// Complete album (issue #724): the dialog with the songs it's missing.
+const completing = ref(false)
 const route = useRoute()
 const router = useRouter()
 const library = useLibrary()
@@ -161,7 +181,10 @@ async function loadAlbum() {
 onMounted(loadAlbum)
 watch(
   () => [route.query.artist, route.query.title],
-  () => loadAlbum()
+  () => {
+    completing.value = false
+    loadAlbum()
+  }
 )
 const ui = useUi()
 
@@ -290,6 +313,13 @@ const menu = computed(() => [
     hidden: !album.value?.artist,
     action: () =>
       buyLinks.open({ artist: album.value.artist, album: album.value.title }),
+  },
+  {
+    label: t('completeAlbum.menu'),
+    icon: 'download',
+    // It looks the album up on Deezer / YouTube Music.
+    hidden: libraryOnly.value || !album.value?.artist,
+    action: () => (completing.value = true),
   },
   {
     label: t('album.searchMore'),
